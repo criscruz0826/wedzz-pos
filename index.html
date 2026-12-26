@@ -87,7 +87,8 @@ function stop() {
 }
 async function start() {
   audio = audio || new (window.AudioContext || window.webkitAudioContext)();
-  audio.resume();
+  await audio.resume();
+  beep(true);
   $("cam").className = ""; $("btn").textContent = "Stop camera"; say("Point the red line at the barcode.");
   try {
     reader = new ZXing.BrowserMultiFormatReader(undefined, 250);
