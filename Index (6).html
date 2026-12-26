@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>WEDZZ POS</title>
+<style>
+html,body{height:100%;margin:0;background:#06191e;color:#fff;font:600 15px system-ui,sans-serif}
+body{display:flex;flex-direction:column;height:100dvh}
+#cam{position:relative;height:30dvh;flex:none;overflow:hidden;background:#000}
+#cam.off{display:none}
+video{width:100%;height:100%;object-fit:cover}
+#cam i{position:absolute;left:8%;right:8%;top:50%;height:2px;background:#ff4d2e;box-shadow:0 0 8px #ff4d2e}
+#bar{display:flex;gap:8px;align-items:center;padding:8px 10px;padding-bottom:8px}
+#msg{flex:1;min-width:0;overflow-wrap:anywhere}
+#msg.ok{color:#49d391}#msg.er{color:#ff7d6b}
+button{font:inherit;min-height:40px;padding:0 14px;border:0;border-radius:10px;background:#0b7f8a;color:#fff}
+iframe{flex:1;width:100%;border:0;background:#fff;min-height:0}
+</style></head><body>
+<div id="cam" class="off"><video id="v" muted playsinline></video><i></i></div>
+<div id="bar"><span id="msg" role="status">Log in, open the Receipt tab, then start the camera.</span><button id="btn">Start camera</button></div>
+<iframe id="app" allow="clipboard-write"></iframe>
+<script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"></script>
+<script>
+// PASTE your web app address here (it ends with /exec)
+const APP_URL = "https://script.google.com/macros/s/PASTE_DEPLOYMENT_ID/exec";
+
+const $ = id => document.getElementById(id);
+let app = null, appOrigin = "", reader = null, last = "", seen = 0, audio = null;
+if (APP_URL.includes("PASTE_DEPLOYMENT_ID")) {
+  say("Set APP_URL to your deployed Apps Script /exec address in this file.", false);
+} else {
+  $("app").src = APP_URL;
+}
+
+function say(text, ok) { $("msg").textContent = text; $("msg").className = ok === undefined ? "" : ok ? "ok" : "er"; }
+function beep(ok) {
+  if (!audio) return;
+  const o = audio.createOscillator(), g = audio.createGain();
+  o.frequency.value = ok ? 1500 : 250; g.gain.value = 0.2;
+  o.connect(g); g.connect(audio.destination);
+  o.start(); o.stop(audio.currentTime + (ok ? 0.09 : 0.35));
+  if (navigator.vibrate) navigator.vibrate(ok ? 60 : [80, 60, 80]);
+}
+function isAppsScriptOrigin(origin) {
+  try {
+    const u = new URL(origin);
+    return u.protocol === "https:" && (
+      u.hostname === "script.google.com" ||
+      u.hostname === "googleusercontent.com" ||
+      u.hostname.endsWith(".googleusercontent.com")
+    );
+  } catch (e) { return false; }
+}
+addEventListener("message", e => {
+  if (!isAppsScriptOrigin(e.origin) || !e.data) return;
+  // The Apps Script HTML page can be nested inside Google's own frame, so
+  // identify it by its trusted Google origin and keep the exact message source.
+  if (e.data.wz === "hello" && e.source) {
+    app = e.source;
+    appOrigin = e.origin;
+    app.postMessage({ wz: "linked" }, appOrigin);
+    return;
+  }
+  if (e.data.wz === "result" && e.source === app) {
+    say(e.data.text, e.data.ok);
+    beep(e.data.ok);
+  }
+});
+function onCode(result, error) {
+  const now = Date.now();
+  if (!result) {
+    // ZXing calls the callback for unsuccessful frame reads too. Re-arm the
+    // same SKU only after it has not been visible for about 1.8 seconds.
+    if (last && now - seen >= 1800) { last = ""; seen = 0; }
+    return;
+  }
+  const code = String(result.getText() || "").trim();
+  if (!code) return;
+  if (code === last) { seen = now; return; }
+  last = code;
+  seen = now;
+  if (!app) { say("The app is not connected yet. Log in and try again.", false); beep(false); return; }
+  app.postMessage({ wz: "scan", code: code }, appOrigin);
+}
+function stop() {
+  if (reader) reader.reset();
+  reader = null; last = ""; seen = 0; $("cam").className = "off"; $("btn").textContent = "Start camera";
+}
+async function start() {
+  audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+  audio.resume();
+  $("cam").className = ""; $("btn").textContent = "Stop camera"; say("Point the red line at the barcode.");
+  try {
+    reader = new ZXing.BrowserMultiFormatReader(undefined, 250);
+    await reader.decodeFromConstraints({ video: { facingMode: "environment", width: { ideal: 1280 } } }, $("v"), onCode);
+  } catch (e) { stop(); say("Camera did not start: " + (e.message || e.name), false); }
+}
+$("btn").onclick = () => reader ? stop() : start();
+document.addEventListener("visibilitychange", () => { if (document.hidden && reader) stop(); });
+</script>
+</body></html>
