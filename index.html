@@ -25,6 +25,8 @@ const APP_URL = "https://script.google.com/macros/s/AKfycbyyPI2IKYxke3u0aTHrU8Qo
 
 const $ = id => document.getElementById(id);
 let app = null, appOrigin = "", reader = null, last = "", seen = 0, audio = null;
+const SCAN_INTERVAL_MS = 100;       // scan about 10 times per second
+const SAME_CODE_REARM_MS = 600;     // lift the item, then the same SKU can scan again
 if (APP_URL.includes("PASTE_DEPLOYMENT_ID")) {
   say("Set APP_URL to your deployed Apps Script /exec address in this file.", false);
 } else {
@@ -62,15 +64,17 @@ addEventListener("message", e => {
   }
   if (e.data.wz === "result" && e.source === app) {
     say(e.data.text, e.data.ok);
-    beep(e.data.ok);
+    // The scan beep already happened at detection. Only make a second,
+    // distinct error sound when the POS rejects the scanned value.
+    if (!e.data.ok) beep(false);
   }
 });
 function onCode(result, error) {
   const now = Date.now();
   if (!result) {
-    // ZXing calls the callback for unsuccessful frame reads too. Re-arm the
-    // same SKU only after it has not been visible for about 1.8 seconds.
-    if (last && now - seen >= 1800) { last = ""; seen = 0; }
+    // Re-arm only after the previous code has disappeared from the camera.
+    // This prevents duplicate adds while allowing fast consecutive same-SKU scans.
+    if (last && now - seen >= SAME_CODE_REARM_MS) { last = ""; seen = 0; }
     return;
   }
   const code = String(result.getText() || "").trim();
@@ -79,6 +83,9 @@ function onCode(result, error) {
   last = code;
   seen = now;
   if (!app) { say("The app is not connected yet. Log in and try again.", false); beep(false); return; }
+  // Give the cashier instant feedback as soon as the camera reads the code.
+  say("Scanned " + code + " — adding to receipt…", true);
+  beep(true);
   app.postMessage({ wz: "scan", code: code }, appOrigin);
 }
 function stop() {
@@ -86,28 +93,38 @@ function stop() {
   reader = null; last = ""; seen = 0; $("cam").className = "off"; $("btn").textContent = "Start camera";
 }
 async function start() {
-  audio = audio || new (window.AudioContext || window.webkitAudioContext)();
-  await audio.resume();
-  beep(true);
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  if (AudioContextClass) {
+    audio = audio || new AudioContextClass();
+    if (audio.state === "suspended") await audio.resume();
+  }
   $("cam").className = ""; $("btn").textContent = "Stop camera"; say("Point the red line at the barcode.");
   try {
-const hints = new Map();
-
-hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [
-  ZXing.BarcodeFormat.QR_CODE,
-  ZXing.BarcodeFormat.CODE_128,
-  ZXing.BarcodeFormat.CODE_39,
-  ZXing.BarcodeFormat.CODE_93,
-  ZXing.BarcodeFormat.EAN_13,
-  ZXing.BarcodeFormat.EAN_8,
-  ZXing.BarcodeFormat.UPC_A,
-  ZXing.BarcodeFormat.UPC_E,
-  ZXing.BarcodeFormat.ITF,
-  ZXing.BarcodeFormat.CODABAR
-]);
-
-reader = new ZXing.BrowserMultiFormatReader(hints, 250);
-    await reader.decodeFromConstraints({ video: { facingMode: "environment", width: { ideal: 1280 } } }, $("v"), onCode);
+    // Only test the formats used by normal product labels and QR SKU stickers.
+    const hints = new Map();
+    hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [
+      ZXing.BarcodeFormat.QR_CODE,
+      ZXing.BarcodeFormat.CODE_128,
+      ZXing.BarcodeFormat.CODE_39,
+      ZXing.BarcodeFormat.CODE_93,
+      ZXing.BarcodeFormat.EAN_13,
+      ZXing.BarcodeFormat.EAN_8,
+      ZXing.BarcodeFormat.UPC_A,
+      ZXing.BarcodeFormat.UPC_E,
+      ZXing.BarcodeFormat.ITF,
+      ZXing.BarcodeFormat.CODABAR
+    ]);
+    reader = new ZXing.BrowserMultiFormatReader(hints, SCAN_INTERVAL_MS);
+    // ZXing also has a separate delay after a frame contains no readable code.
+    reader.timeBetweenDecodingAttempts = SCAN_INTERVAL_MS;
+    await reader.decodeFromConstraints({
+      video: {
+        facingMode: "environment",
+        width: { ideal: 1280 },
+        height: { ideal: 720 },
+        frameRate: { ideal: 30, max: 30 }
+      }
+    }, $("v"), onCode);
   } catch (e) { stop(); say("Camera did not start: " + (e.message || e.name), false); }
 }
 $("btn").onclick = () => reader ? stop() : start();
